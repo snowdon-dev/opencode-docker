@@ -15,5 +15,5 @@ if [ -n "$PROJECT_WORKSPACE" ] &&
 fi
 
 # Run the requested command as the host user/group.
-exec su-exec "$HOST_UID:$HOST_GID" "$@"
+exec gosu "$HOST_UID:$HOST_GID" "$@"
 

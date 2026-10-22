@@ -26,7 +26,7 @@ Shell tooling:
 - `shellcheck --version` — shell script linter
 
 Search:
-- `fd --version` — fast, user-friendly alternative to `find`
+- `fdfind --version` — fast, user-friendly alternative to `find` (Debian ships the binary as `fdfind`)
 
 Structured data:
 - `jq --version` — JSON processor
@@ -36,7 +36,6 @@ Structured data:
 
 Linting and CI:
 - `yamllint --version` — YAML linter
-- `actionlint --version` — GitHub Actions workflow linter
 
 GitHub:
 - `gh --version` — GitHub CLI

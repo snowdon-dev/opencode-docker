@@ -1,5 +1,12 @@
 alias opencode:update='$SD_OPENCODE/scripts/launcher.sh update'
-alias opencode='$SD_OPENCODE/scripts/launcher.sh start'
+function opencode() {
+    # hack to get notifications working over ssh
+    #env \
+    #    -u SSH_CONNECTION \
+    #    -u SSH_CLIENT \
+    #    -u SSH_TTY \
+    $SD_OPENCODE/scripts/launcher.sh start "$@"
+}
 alias opencode:down='$SD_OPENCODE/scripts/launcher.sh down'
 alias opencode:exec='$SD_OPENCODE/scripts/launcher.sh exec'
 alias opencode:shell='$SD_OPENCODE/scripts/launcher.sh shell'

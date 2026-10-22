@@ -20,7 +20,7 @@ services:
             # opencode
             - ${OPENCODE_CACHE_DIR:-${HOME}/.cache/opencode}:/home/other/.cache/opencode/cache
             - ${OPENCODE_DATA_DIR:-${HOME}/.local/share/opencode}:/home/other/.local/share/opencode
-            - ${OPENCODE_CONFIG_DIR:-${HOME}/.config/opencode}:/home/other/.config/opencode
+            - ${SD_CONFIG_DIR:-${HOME}/.config/opencode}:/home/other/.config/opencode
 
     # only run as one off
     tui:
@@ -36,7 +36,7 @@ services:
             - extra-network
         working_dir: /workspace/project
         volumes:
-            - ${OPENCODE_CONFIG_DIR:-${HOME}/.config/opencode}:/home/other/.config/opencode
+            - ${SD_CONFIG_DIR:-${HOME}/.config/opencode}:/home/other/.config/opencode
             # The client's Ctrl+Z "suspend terminal" keybind sends SIGTSTP to the
             # whole process group (process.kill(0)), which freezes the container
             # session irrecoverably. This disables it; see opencode/tui.json for v1

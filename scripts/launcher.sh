@@ -2,8 +2,6 @@
 
 # FEATURE: mark running processes (e.g. bg task counts) so `ls` can show them;
 # the repl already marks its own.
-# FEATURE: a repl should keep the server open until the repl dies (a normal
-# start closes it with the TUI).
 # FEATURE: read launcher env vars from an env file usable outside any
 # OPENCODE_WORKSPACE (no zsh profile needed).
 
@@ -269,7 +267,7 @@ OPENCODE_CONTEXT="${OPENCODE_CONTEXT:-}"
 # killed every repl at startup.
 [[ -n "${OPENCODE_CACHE_DIR:-}" ]] && OPENCODE_CACHE_ROOT="$OPENCODE_CACHE_DIR"
 [[ -n "${OPENCODE_DATA_DIR:-}" ]] && OPENCODE_DATA_ROOT="$OPENCODE_DATA_DIR"
-[[ -n "${OPENCODE_CONFIG_DIR:-}" ]] && OPENCODE_CONFIG_ROOT="$OPENCODE_CONFIG_DIR"
+[[ -n "${SD_CONFIG_DIR:-}" ]] && OPENCODE_CONFIG_ROOT="$SD_CONFIG_DIR"
 OPENCODE_CONFIG_ROOT="${OPENCODE_CONFIG_ROOT:-"$HOME/.config/opencode-docker"}"
 OPENCODE_DATA_ROOT="${OPENCODE_DATA_ROOT:-"$HOME/.local/share/opencode-docker"}"
 OPENCODE_CACHE_ROOT="${OPENCODE_CACHE_ROOT:-"$HOME/.cache/opencode-docker"}"
@@ -392,7 +390,12 @@ global_skip_assert_worktree=0
 network_name=""
 
 # Global process-lifecycle storage, created before use (compose commands only)
-tmp_sd_root_dir="$(mktemp -d)"
+
+tmp_dir="${TMPDIR:-/tmp}"
+tmp_sd_global="$tmp_dir/ocsd-info"
+mkdir -p "$tmp_sd_global"
+tmp_sd_root_dir="$(mktemp -d -p "$tmp_sd_global" 'run.XXXXXX')"
+
 tmp_compose_dir="$tmp_sd_root_dir/compose"
 tmp_compose_file=""
 tmp_labels_file=""
@@ -1701,9 +1704,9 @@ function _opencode_args_prepare() {
     # so neither wiped nor re-copied (no template propagation; project files
     # survive restarts). Remove the directory to re-seed from the current
     # template.
-    if [[ -z "${OPENCODE_CONFIG_DIR:-}" ]]; then
+    if [[ -z "${SD_CONFIG_DIR:-}" ]]; then
         local tmp_project_config="$OPENCODE_CONFIG_ROOT/projects/$oc_project_name"
-        export OPENCODE_CONFIG_DIR="$tmp_project_config"
+        export SD_CONFIG_DIR="$tmp_project_config"
         if [[ ! -d "$tmp_project_config" ]]; then
             # FEATURE: detect need for update
             _oc_info "Creating project config at: $tmp_project_config"
@@ -1727,8 +1730,6 @@ function _opencode_args_prepare() {
     #
     # Tell the agent which toolchain its image ships: copy the component's.
     # the opencode json needs to reference this in the config
-    #   "skills": [
-    # "/etc/opencode/skills"
     if [[ -n "$IMAGE_COMPONENT" ]]; then
         local skill_name="available-$IMAGE_COMPONENT-tools"
         local skill_suffix="$skill_name"
@@ -1830,25 +1831,6 @@ function _opencode_args_prepare() {
         _oc_info "Using default network"
     fi
 
-    # Merge any user-defined compose files
-    if [[ -d "$OPENCODE_COMPOSE" ]]; then
-        while IFS= read -r -d '' file; do
-            if _assert_file_is_yml "$file"; then
-                args_out+=(-f "$file")
-            else
-                exit 1
-            fi
-        done < <(find "$OPENCODE_COMPOSE" -type f \( -name '*.yml' -o -name '*.yaml' \) -print0)
-    else
-        for file in $OPENCODE_COMPOSE; do
-            if _assert_file_is_yml "$file"; then
-                args_out+=(-f "$file")
-            else
-                exit 1
-            fi
-        done
-    fi
-
     # .git dirs mount read-only by default; SD_READ_ONLY=false opts out: no
     # .git dir is mounted, and none enters the volume override.
     if [[ "${SD_READ_ONLY,,}" != "false" ]]; then
@@ -1901,6 +1883,35 @@ function _opencode_args_prepare() {
         args_out+=(-f "$port_file")
     fi
 
+    # User-defined compose files, merged last on purpose: docker compose
+    # applies -f files in order, so an override here wins over everything the
+    # launcher added above (port publishing, cpu limits, the read-only volume
+    # overrides). OPENCODE_COMPOSE holds either a directory - every *.yml /
+    # *.yaml file under it, merged in sorted order for a deterministic result -
+    # or a space-separated list of files. Paths are resolved against the
+    # caller's cwd, before the launcher cd's into the workspace, so relative
+    # entries keep working.
+    local user_file
+    local -a user_compose_files=()
+    if [[ -n "$OPENCODE_COMPOSE" ]]; then
+        if [[ -d "$OPENCODE_COMPOSE" ]]; then
+            while IFS= read -r -d '' user_file; do
+                user_compose_files+=("$user_file")
+            done < <(find "$OPENCODE_COMPOSE" -type f \( -name '*.yml' -o -name '*.yaml' \) -print0 | sort -z)
+        else
+            # Word splitting is the documented separator; read -r keeps the
+            # entries from being glob-expanded on the way in.
+            read -r -a user_compose_files <<<"$OPENCODE_COMPOSE"
+        fi
+    fi
+    for user_file in "${user_compose_files[@]}"; do
+        _assert_file_is_yml "$user_file" || exit 1
+        if [[ "$user_file" != /* ]]; then
+            user_file="$(realpath -- "$user_file")"
+        fi
+        _oc_info "Using compose override: $user_file"
+        args_out+=(-f "$user_file")
+    done
 }
 
 # Ensure the opencode container exists and is running. Assumes the caller is
@@ -2439,6 +2450,11 @@ function _run_opencode_tui_executable() {
         # OPENCODE_BACKEND_ORIGIN override), read from the environment like by
         # the in-container tui service. The script is the version's own:
         # `opencode attach <url>` on v1, `opencode --server <url>` on v2.
+        #
+        # Unset the ssh connection variables to allow the notifications
+        # passthough work when using ssh
+        # https://github.com/anomalyco/opencode/issues/60678 this could cause
+        # other issues related to how the tui will handle things in ssh.
         BACKEND_ORIGIN="$backend_origin" "$START_TUI_EXE_HOST" 1 "$@"
     else
         # On the compose network the service is reachable on its private port.
@@ -3600,28 +3616,27 @@ function opencode:stop() {
         exit 1
     fi
 
-    # The first positional argument scopes the stop; empty = all workspaces.
-    # A container-id prefix (not an existing directory) is matched against
-    # running containers directly.
+    # The positional arguments scope the stop; empty = all workspaces. Several
+    # arguments are always container ids (they cannot all name one path); a
+    # single one is an id only when it looks like one and is not an existing
+    # directory, otherwise it resolves as a workspace path - so a removed
+    # directory is still scoped by path. --this wins over both.
     local ws_scope=""
+    local -a cids=()
     if ((this)); then
         ws_scope="$(_opencode_current_workspace)"
-    elif [[ -n "${args[0]:-}" ]]; then
-        if [[ -d "${args[0]}" ]]; then
-            ws_scope="$(realpath "${args[0]}")"
-        else
-            local cid="${args[0]}"
-            local ids count
-            ids="$(_driver container_ls -q --filter id="$cid")"
-            count=$(printf '%s\n' "$ids" | grep -c .)
-            if [ "$count" -ne 1 ]; then
-                echo "Search term did not exist as a path"
-                echo "Search found multiple containers with that id prefix"
-                exit 1
-            fi
-            _driver container_stop "$ids"
-            return 0
-        fi
+    else
+        _opencode_scope_args ws_scope cids "${args[@]}"
+    fi
+
+    # Match the given ids against running containers and stop every container
+    # they name; the discovery below only runs when scoping by workspace (or
+    # not scoping at all).
+    if ((${#cids[@]} > 0)); then
+        local -a stop_ids=()
+        _opencode_resolve_cids stop_ids 0 "${cids[@]}"
+        _driver container_stop "${stop_ids[@]}"
+        return 0
     fi
 
     local find_args=()
@@ -3673,6 +3688,119 @@ is_docker_container_id() {
     [[ "$1" =~ ^[a-f0-9]{1,64}$ ]]
 }
 
+# Interpret the positional arguments left by _opencode_parse_flags, filling the
+# caller's workspace scope and container-id list (by nameref):
+#
+#   _opencode_scope_args <out_ws> <out_cids> [args...]
+#
+# out_ws    The workspace path (realpath'd) to scope by; empty when the
+#           arguments do not name a path.
+# out_cids  The container-id prefixes to match directly; empty when scoping by
+#           path or when there is no scope at all.
+#
+# No arguments -> both empty (every workspace). One argument -> a container id
+# when it looks like one and is not an existing directory, otherwise a
+# workspace path (a removed directory is still scoped by path). Several
+# arguments cannot all name one path, so they are always container ids, and
+# each must be one - the run aborts otherwise.
+function _opencode_scope_args() {
+    local -n _sa_ws="$1"
+    local -n _sa_cids="$2"
+    shift 2
+    _sa_ws=""
+    _sa_cids=()
+
+    if (($# == 0)); then
+        return 0
+    fi
+
+    if (($# == 1)); then
+        if is_docker_container_id "$1" && [[ ! -d "$1" ]]; then
+            _sa_cids=("$1")
+        else
+            _sa_ws="$(realpath "$1")"
+        fi
+        return 0
+    fi
+
+    # Several positional arguments cannot all be workspace paths, so they are
+    # container ids; every one must be one.
+    local a
+    for a in "$@"; do
+        if ! is_docker_container_id "$a"; then
+            printf 'error: not a container id: %s\n' "$a" >&2
+            exit 1
+        fi
+    done
+    _sa_cids=("$@")
+}
+
+# Resolve container-id prefixes to the ids of the containers they name,
+# filling the caller's array (by nameref) with one entry per container, in the
+# order given and without duplicates:
+#
+#   _opencode_resolve_cids <out_ids> <include_stopped> <cid>...
+#
+# Each prefix must match exactly one container (docker matches its id filter by
+# prefix); a prefix that matches none or several is reported and aborts the
+# run. include_stopped picks the pool: 1 also matches stopped containers
+# (delete), 0 only running ones (stop).
+#
+# One `docker ps` serves every prefix: docker's id filter is a prefix match, so
+# the same hits are reproduced here against a single listing instead of one
+# query per argument (which cost a round trip per id passed on the command
+# line). --no-trunc returns the full ids, so a prefix longer than docker's
+# 12-character short id still matches it, as the id filter would have.
+function _opencode_resolve_cids() {
+    local -n _rc_ids="$1"
+    local include_stopped="$2"
+    shift 2
+    _rc_ids=()
+
+    local -a ps_args=(-q --no-trunc)
+    if ((include_stopped)); then
+        ps_args=(-a -q --no-trunc)
+    fi
+
+    local pool cid id count
+    local -a pool_ids=() matched=() hits=()
+    pool="$(_driver container_ls "${ps_args[@]}")"
+    while IFS= read -r id; do
+        if [[ -n "$id" ]]; then
+            pool_ids+=("$id")
+        fi
+    done <<<"$pool"
+
+    for cid in "$@"; do
+        hits=()
+        for id in "${pool_ids[@]+"${pool_ids[@]}"}"; do
+            if [[ "$id" == "$cid"* ]]; then
+                hits+=("$id")
+            fi
+        done
+        count=${#hits[@]}
+        if ((count != 1)); then
+            if ((count == 0)); then
+                printf 'error: no container matches id: %s\n' "$cid" >&2
+            else
+                printf 'error: id prefix matches %d containers: %s\n' \
+                    "$count" "$cid" >&2
+            fi
+            exit 1
+        fi
+        matched+=("${hits[0]}")
+    done
+
+    # Two prefixes can name the same container; keep it once.
+    local -A seen=()
+    for id in "${matched[@]}"; do
+        if [[ -z "${seen[$id]:-}" ]]; then
+            seen[$id]=1
+            _rc_ids+=("$id")
+        fi
+    done
+}
+
 # Force-remove all managed opencode containers: unlike 'stop' this removes
 # them immediately with 'docker rm -f' - for a stuck container or a full clean
 # up. Pass --all to include oneoff (throwaway `compose run`) containers, and to
@@ -3687,7 +3815,6 @@ is_docker_container_id() {
 # worktree to its repository is gone, the image and network still name it.
 # `--other` preserves the workspace in use and its worktrees.
 #
-# FEATURE: cid does not work with multiple arguments
 # FEATURE: if --this has multiple child worktrees, it errors with an invalid number of children instead of deleting them (via a cid works)
 # FEATURE: if the workspace has a parent (a worktree), warn when its status is not clean?
 function opencode:delete() {
@@ -3723,19 +3850,17 @@ function opencode:delete() {
         find_args+=(--other "$other_ws")
     fi
 
-    # The first positional argument scopes the delete; empty = all
-    # workspaces. A container-id prefix (not an existing directory) is matched
-    # against containers directly.
+    # The positional arguments scope the delete; empty = all workspaces.
+    # Several arguments are always container ids (they cannot all name one
+    # path); a single one is an id only when it looks like one and is not an
+    # existing directory, otherwise it resolves as a workspace path - so a
+    # removed directory is still scoped by path. --this wins over both.
     local ws_scope=""
-    local cid_match=0
+    local -a cids=()
     if ((this)); then
         ws_scope="$(_opencode_current_workspace)"
-    elif [[ -n "${args[0]:-}" ]]; then
-        if is_docker_container_id "${args[0]}" && [[ ! -d "${args[0]}" ]]; then
-            cid_match=1
-        else
-            ws_scope="$(realpath "${args[0]}")"
-        fi
+    else
+        _opencode_scope_args ws_scope cids "${args[@]}"
     fi
 
     function _ws_remove() {
@@ -3748,27 +3873,44 @@ function opencode:delete() {
         }
     }
 
-    if ((cid_match)); then
-        # finds any that match
-        local cid="${args[0]}"
-        local -a ids=()
-        local count
-        mapfile -t ids < <(_driver container_ls -a -q --filter "id=$cid")
-        if [ ${#ids[@]} -ne 1 ]; then
-            echo "Search term did not exist as a path"
-            echo "Search found multiple containers with that conatiner id prefix"
-            exit 1
+    # The workspaces whose resources a --all delete also clears: every
+    # workspace of the containers matched by id, or the single scoped
+    # workspace of a path/--this delete. Empty means no scope - all of them.
+    local -a ws_scopes=()
+
+    if ((${#cids[@]} > 0)); then
+        local -a del_ids=()
+        _opencode_resolve_cids del_ids 1 "${cids[@]}"
+        # --all acts only on these containers' workspaces, so collect them (the
+        # container's workspace label) only when the resources are cleaned up:
+        # every matched id's label comes from ONE batched inspect (one record
+        # per id) instead of one query per id. Only the distinct labels are
+        # collected, so the record order does not matter, and an id whose
+        # container vanished simply contributes no record - exactly what its
+        # single _find_workspace query reported.
+        if ((all)); then
+            local -A seen_ws=()
+            local -a rec_fields=()
+            local rec
+            while IFS= read -r rec; do
+                if [[ -z "$rec" ]]; then
+                    continue
+                fi
+                _rec_fields rec_fields "$rec"
+                ws_label="${rec_fields[2]:-}"
+                if [[ -n "$ws_label" && -z "${seen_ws[$ws_label]:-}" ]]; then
+                    seen_ws[$ws_label]=1
+                    ws_scopes+=("$ws_label")
+                fi
+            done < <(_container_infos "${del_ids[@]}")
         fi
-        ws_label="$(_find_workspace "${ids[0]}")"
-        # set so if --all is given it only acts on this container
-        ws_scope="$ws_label"
-        _ws_remove ids
+        _ws_remove del_ids
     else
         [[ -n "$ws_scope" ]] && find_args+=("$ws_scope")
         local -a container_ids=()
-        local rc
         mapfile -t container_ids < <(_select_managed_containers "${find_args[@]}" | sort -u)
         _ws_remove container_ids
+        [[ -n "$ws_scope" ]] && ws_scopes=("$ws_scope")
     fi
 
     if [ "$all" -eq 1 ]; then
@@ -3794,10 +3936,27 @@ function opencode:delete() {
 
         # remove the workspace image, not the base image
         local -a images=() networks=()
-        if [[ -n "$ws_scope" ]]; then
-            mapfile -t images < <(_ws_resource_ls image "$ws_scope")
-            mapfile -t networks < <(_ws_resource_ls network "$ws_scope" --filter \
-                "label=$LABEL_NETWORK_MANAGED=true")
+        if ((${#ws_scopes[@]} > 0)); then
+            # Gather each scoped workspace's resources (see the note above), in
+            # order, dropping one two scoped workspaces both name - a worktree
+            # and its parent - so it is removed once.
+            local scope_ws res_id
+            local -A seen_img=() seen_net=()
+            for scope_ws in "${ws_scopes[@]}"; do
+                while IFS= read -r res_id; do
+                    if [[ -n "$res_id" && -z "${seen_img[$res_id]:-}" ]]; then
+                        seen_img[$res_id]=1
+                        images+=("$res_id")
+                    fi
+                done < <(_ws_resource_ls image "$scope_ws")
+                while IFS= read -r res_id; do
+                    if [[ -n "$res_id" && -z "${seen_net[$res_id]:-}" ]]; then
+                        seen_net[$res_id]=1
+                        networks+=("$res_id")
+                    fi
+                done < <(_ws_resource_ls network "$scope_ws" --filter \
+                    "label=$LABEL_NETWORK_MANAGED=true")
+            done
         else
             mapfile -t images < <(
                 _driver image_ls -q --filter "label=$LABEL_IMAGE_WORKSPACE"
@@ -4358,7 +4517,7 @@ function custom_repl() {
 
     _cleanup_repl_rcfile="$(mktemp "${tmp_sd_root_dir}/opencode-repl.XXXXXX")" || return 1
 
-    _tmp_repl_global_dir="/tmp/ocsd-info"
+    _tmp_repl_global_dir="$tmp_sd_global/repl"
     _repl_global_project_dir="$_tmp_repl_global_dir/$oc_project_name"
     _oc_repl_ref_global="$_repl_global_project_dir/file.ref"
     _oc_repl_lock_global="$_repl_global_project_dir/file.lock"
@@ -4519,7 +4678,7 @@ function _opencode_help_cmd() {
         echo "    --dry-run   Print what would be torn down without doing it."
         ;;
     delete)
-        echo "delete [<project>] [--all] [--other]"
+        echo "delete [<project>|<cid>...] [--all] [--other]"
         echo "  Force-remove all managed opencode containers across workspaces using"
         echo "  'docker rm -f'. Immediately removes stuck or unwanted containers."
         echo "  If <project> is not specified, all opencode-docker managed containers"
@@ -4536,7 +4695,9 @@ function _opencode_help_cmd() {
         echo "                    networks are preserved."
         echo "    --dry-run, -n   Print what would be removed (containers, images, networks)"
         echo "                    without doing it."
-        echo "    [project]       The path to the project to scope the delete to."
+        echo "    [project]       Workspace path to scope the delete to - or one or more"
+        echo "                    hex container ids to remove directly. Several arguments"
+        echo "                    are always ids; a lone non-id argument is a path."
         echo "    --this, -t      Scope to the current workspace (worktree resolved)."
         ;;
     ls | list)
@@ -4559,7 +4720,7 @@ function _opencode_help_cmd() {
         echo "    command...   The command (and its args) to run inside the container."
         ;;
     stop)
-        echo "stop [<project>] [--all] [--other]"
+        echo "stop [<project>|<cid>...] [--all] [--other]"
         echo "  Gracefully stop the managed opencode containers across all workspaces,"
         echo "  freeing their ports. 'down' scopes this to the current workspace."
         echo "  If <project> is specified then only act on that project."
@@ -4568,7 +4729,9 @@ function _opencode_help_cmd() {
         echo "    --other, -o   Stop every managed container except the current workspace's"
         echo "                  (and its worktrees)."
         echo "    --dry-run, -n Print what would be stopped without doing it."
-        echo "    [project]     The path to the project to scope the stop to."
+        echo "    [project]     Workspace path to scope the stop to - or one or more hex"
+        echo "                  container ids to stop directly. Several arguments are"
+        echo "                  always ids; a lone non-id argument is a path."
         ;;
     run)
         echo "run [command...]"
@@ -4778,8 +4941,15 @@ function _opencode_help_cmd() {
         echo "compose [docker compose args...]"
         echo "  Pass arbitrary arguments straight through to Docker Compose for this"
         echo "  project (e.g. 'logs', 'ps', 'config')."
+        echo "  OPENCODE_COMPOSE merges extra compose files into every command: a"
+        echo "  space-separated list of files, or a directory whose *.yml / *.yaml"
+        echo "  files are merged in sorted order. They are applied last, so an"
+        echo "  override there wins over the launcher's own compose files."
         echo "  Args:"
         echo "    docker compose args...   Any 'docker compose' subcommand and its args."
+        echo "  Examples:"
+        echo "    launcher compose ps"
+        echo "    OPENCODE_COMPOSE=~/web.yml launcher compose run --service-ports opencode start-serve-backend"
         ;;
     update)
         echo "update"
@@ -5048,6 +5218,11 @@ function main() {
                 ws_out="$2"
                 global_workspace_path_given=1
                 shift 2
+                ;;
+            --git)
+                # if readonly is set then unset it
+                # TODO: document
+                SD_READ_ONLY="true"
                 ;;
             --path | -p)
                 if [[ "$3" == -* ]] || [[ "$2" == -* ]]; then

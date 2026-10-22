@@ -39,7 +39,7 @@
 ## Architecture notes
 
 - Adding a user-facing command touches four places: subcommand + `help` output in `scripts/launcher.sh`, alias in `omz/opencode.zsh`, the command table in `README.md`, and a test.
-- Compose config = root `docker-compose.yml` + overrides merged by the launcher from `compose/{env,vol,sys,image,net,secret}/`. The merge order is part of the tested contract; the api key is a compose *secret* (`compose/secret/`), never an env var.
+- Compose config = root `docker-compose.yml` + overrides merged by the launcher from `compose/{env,vol,sys,image,net,secret}/`, then any `OPENCODE_COMPOSE` files last (a later `-f` wins, so user overrides beat the launcher's). The merge order is part of the tested contract; the api key is a compose *secret* (`compose/secret/`), never an env var.
 - Images are layered: toolchain bases `opencode/Dockerfile.{empty,duck,full}` (each `FROM` the previous) then version layers `opencode/Dockerfile.{v1,v2}`. `VARIANTS`, `VERSIONS`, `LATEST` in the `Makefile` generate every build target, so a new version = a `Dockerfile.vN` plus a `VERSIONS` entry. Default `REGISTRY` is `registry.lan:5000/...`, not Docker Hub.
 - v1/v2 pick different TUI scripts (`scripts/v{1,2}/start-tui.sh`) and endpoints via `OPENCODE_IMAGE_VERSION`; both branches are pinned by the `start_v1` / `start_v2` tests (`tests/launch.bats`).
 - The workspace `.git` is mounted read-only inside the container by default (`SD_READ_ONLY`), so git writes fail there; only read-only git commands are safe.

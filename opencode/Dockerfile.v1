@@ -11,16 +11,22 @@ ARG BASE_TAG=empty-base
 ARG USERNAME=other
 ARG OPENCODE_VERSION=latest
 
-FROM ghcr.io/anomalyco/opencode:${OPENCODE_VERSION} AS opencode
-
 FROM ${OPENCODE_BASE_URL}:${BASE_TAG}
 
 ARG USERNAME
 ARG OPENCODE_VERSION
+ARG TARGETARCH
 LABEL dev.snowdon.image.opencode.version="${OPENCODE_VERSION}"
 
 
 # opencode
+#
+# The upstream ghcr.io/anomalyco/opencode image is built on Alpine (musl libc),
+# so its /usr/local/bin/opencode binary will not run on our Debian/glibc base.
+# Instead we download the prebuilt glibc Linux binary from GitHub Releases.
+# OpenCode publishes opencode-linux-x64.tar.gz / opencode-linux-arm64.tar.gz
+# (glibc) and opencode-linux-*-musl.tar.gz (musl) per release; we use the glibc
+# build matching TARGETARCH (falling back to uname -m for plain docker build).
 ARG BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=${BUN_RUNTIME_TRANSPILER_CACHE_PATH}
 
@@ -31,8 +37,19 @@ COPY --chown=${USERNAME}:${USERNAME} opencode/agent.md /home/${USERNAME}/.config
 # inside a docker tty that freezes the session with no way to Ctrl+C/fg back.
 COPY --chown=${USERNAME}:${USERNAME} opencode/tui.json /home/${USERNAME}/.config/opencode/tui.json
 
-COPY --from=opencode /usr/local/bin/opencode /usr/local/bin/opencode
-RUN chmod +x /usr/local/bin/opencode
+RUN set -e; \
+    ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "${ARCH}" in \
+        amd64|x86_64) OPENCODE_ARCH="x64" ;; \
+        arm64|aarch64) OPENCODE_ARCH="arm64" ;; \
+        *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL \
+        "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-${OPENCODE_ARCH}.tar.gz" \
+        -o /tmp/opencode.tar.gz \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp \
+    && install -m 755 /tmp/opencode /usr/local/bin/opencode \
+    && rm -f /tmp/opencode.tar.gz /tmp/opencode
 
 COPY ./scripts/waitforserver.sh /usr/local/bin/waitforserver
 COPY ./scripts/git-changes /usr/local/bin/git-changes

@@ -12,14 +12,49 @@ ARG USERNAME=other
 # ------------------------------------------------------------
 # Packages setup
 # ------------------------------------------------------------
-# Node and Python runtimes on top of the empty base image.
+# Python comes from Debian bookworm (apt has no Alpine-style version prefix
+# matching, so no version pins are applied); Node does not, see below.
+# libatomic1 is the one shared library the official Node build needs that
+# debian:bookworm-slim does not ship (arm64 links it; libc, libstdc++ and
+# libgcc_s come with the empty base).
 USER root
 
-RUN apk add --no-cache \
-    python3>=3.14 \
-    py3-pip>=26.1 \
-    nodejs>=24.18 \
-    npm>=11.12
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        python3 \
+        python3-pip \
+        libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Node.js from nodejs.org, not Debian: bookworm's nodejs package is far behind
+# upstream. Nothing is pinned here: the release index is read at build time and
+# the newest entry marked LTS is installed, so every rebuild follows the
+# upstream LTS line on its own. Docker still caches this layer, so pass a new
+# NODE_LTS_REFRESH value (any value) to force a fresh resolution without
+# --no-cache.
+ARG TARGETARCH
+ARG NODE_LTS_REFRESH=0
+
+RUN set -eux; \
+    case "${TARGETARCH:-$(uname -m)}" in \
+        amd64|x86_64) NODE_ARCH=x64 ;; \
+        arm64|aarch64) NODE_ARCH=arm64 ;; \
+        armv7l|armv7) NODE_ARCH=armv7l ;; \
+        ppc64le) NODE_ARCH=ppc64le ;; \
+        s390x) NODE_ARCH=s390x ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
+    esac; \
+    echo "Resolving the latest Node.js LTS (refresh ${NODE_LTS_REFRESH})"; \
+    curl -fsSL https://nodejs.org/dist/index.json -o /tmp/node-index.json; \
+    NODE_VERSION="$(jq -r 'first(.[] | select(.lts != false)) | .version' /tmp/node-index.json)"; \
+    curl -fsSL \
+        "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
+        -o /tmp/node.tar.gz; \
+    tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
+        --exclude=CHANGELOG.md --exclude=LICENSE --exclude=README.md; \
+    rm -f /tmp/node-index.json /tmp/node.tar.gz; \
+    node --version; \
+    npm --version
 
 # Smoke tests for language packages
 RUN python3 --version \
@@ -27,7 +62,7 @@ RUN python3 --version \
     && node --version \
     && npm --version
 
-# Alpine's /etc/profile resets PATH to the image baseline, dropping user-local
+# Debian's /etc/profile resets PATH to the image baseline, dropping user-local
 # binary dirs from a login shell. This layer installs node/npm and python/pip
 # system-wide, but their userspace installs land under $HOME: `pip install
 # --user` and pipx write executables to ${HOME}/.local/bin, `npm i -g --prefix

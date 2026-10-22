@@ -17,17 +17,32 @@ ARG USER_GID=1000
 # ------------------------------------------------------------
 # Go environment
 # ------------------------------------------------------------
+# Debian bookworm ships Go 1.19, which is too old for the Go tools we install
+# (gopls, dlv, swag, golangci-lint all need Go 1.23+ for iter/slog/maps/etc.).
+# Install a recent Go from the official binary distribution instead.
+ARG GO_VERSION=1.27.0
 
-RUN apk add --no-cache \
-    'go>=1.26'
+RUN case "${TARGETARCH:-$(uname -m)}" in \
+        amd64|x86_64) GO_ARCH="amd64" ;; \
+        arm64|aarch64) GO_ARCH="arm64" ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL \
+        "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" \
+        -o /tmp/go.tar.gz \
+    && rm -rf /usr/local/go \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm -f /tmp/go.tar.gz
 
-# Smoke test for the Go toolchain
-RUN go version
-
+ENV GOROOT=/usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH
 ENV GOPATH=/home/$USERNAME/go
 ENV PATH=$PATH:$GOPATH/bin
 ENV GOCACHE=/home/$USERNAME/.cache/go-build
 ENV GOMODCACHE=/home/$USERNAME/go/pkg/mod
+
+# Smoke test for the Go toolchain
+RUN go version
 
 RUN mkdir -p \
         "${GOPATH}/src" \
@@ -58,7 +73,7 @@ RUN gopls version \
 
 USER root
 
-# opencode's `!` command runs a login shell (bash -l), and Alpine's /etc/profile
+# opencode's `!` command runs a login shell (bash -l), and Debian's /etc/profile
 # resets PATH to the image baseline, dropping the user-local dirs that the agent's
 # bash tool inherits from the serve process env. Re-add them for login shells via
 # /etc/profile.d, which /etc/profile sources after resetting PATH.
@@ -98,19 +113,19 @@ EOF
 # C/C++ build toolchain required by the Rust toolchain, installed only when
 # Rust is enabled.
 RUN if [ "$INSTALL_RUST" = "true" ]; then \
-        apk add --no-cache \
-            build-base>=0.5 \
-            pkgconf>=2.5 \
-            openssl-dev>=3.5 \
-            openssl-libs-static>=3.5 \
-            clang>=22.1 \
-            lld>=22.1 \
-            mold>=2.39 \
-            cmake>=4.2 \
-            unzip>=6.0 \
-            wayland-dev>=1.25 \
-            alsa-lib-dev>=1.2 \
-            eudev-dev>=3.2; \
+        apt-get update \
+        && apt-get install --no-install-recommends -y \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            clang \
+            lld \
+            mold \
+            cmake \
+            unzip \
+            libwayland-dev \
+            libasound2-dev \
+        && rm -rf /var/lib/apt/lists/*; \
     fi
 
 # Rust lives in the user's home directory
@@ -131,8 +146,8 @@ USER ${USERNAME}
 
 RUN if [ "$INSTALL_RUST" = "true" ]; then \
         case "${TARGETARCH:-$(uname -m)}" in \
-            amd64|x86_64) RUSTUP_TRIPLE="x86_64-unknown-linux-musl" ;; \
-            arm64|aarch64) RUSTUP_TRIPLE="aarch64-unknown-linux-musl" ;; \
+            amd64|x86_64) RUSTUP_TRIPLE="x86_64-unknown-linux-gnu" ;; \
+            arm64|aarch64) RUSTUP_TRIPLE="aarch64-unknown-linux-gnu" ;; \
             *) echo "Unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
         esac; \
         curl -fsSL \

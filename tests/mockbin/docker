@@ -7,7 +7,8 @@
 # A few subcommands are scripted to return canned output so downstream logic
 # (which reads docker output) still works:
 #   compose ps   -> prints a container id
-#   docker ps    -> prints one managed container line
+#   docker ps    -> prints one managed container line, or - when the call has
+#                   no filter - the scripted container-id pool (see below)
 #   compose exec ... sh -c <body>  -> echoes the body back as captured output
 #   compose exec ... curl ...      -> fails when OPENCODE_TEST_HEALTH_FAIL=1,
 #                                     i.e. the in-container health probe says
@@ -232,6 +233,26 @@ elif [[ "$1" == "ps" ]]; then
         fi
         prev="$a"
     done
+    # A plain listing (no --filter at all): the launcher's container-id pool
+    # for stop/delete by id. Every prefix is matched against this ONE listing
+    # in the launcher, so the mock answers with the whole scripted list
+    # (OPENCODE_TEST_PS_IDS, default "c1") instead of per-prefix id= filtering.
+    # An explicitly empty list stands for "no containers at all", which is how
+    # a test reaches the no-match error. Every other ps call carries a filter
+    # and falls through to the canned results below.
+    _mock_filtered=0
+    for a in "$@"; do
+        if [[ "$a" == "--filter" ]]; then
+            _mock_filtered=1
+        fi
+    done
+    if [[ "$_mock_filtered" == "0" ]]; then
+        for _mock_id in ${OPENCODE_TEST_PS_IDS-c1}; do
+            # One id per line, as docker ps -q prints them.
+            printf '%s\n' "$_mock_id"
+        done
+        exit 0
+    fi
     # Normal case: report a single managed container. With the -q flag only the
     # container id is printed, otherwise the "<id>\t<workspace>" form. When
     # OPENCODE_TEST_CONFLICT=1 the inspect mock returns a *different* workspace

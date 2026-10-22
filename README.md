@@ -270,7 +270,7 @@ A simple root template for opencode v2 could could be
 }
 ```
 
-Set `OPENCODE_CONFIG_DIR`, `OPENCODE_DATA_DIR` or `OPENCODE_CACHE_DIR` to use
+Set `SD_CONFIG_DIR`, `OPENCODE_DATA_DIR` or `OPENCODE_CACHE_DIR` to use
 one exact directory instead of a root. They are launcher variables: export
 them in the shell, not in a `.env` file.
 
@@ -333,13 +333,13 @@ These variables are read by the launcher from the shell environment:
 | `OPENCODE_IMAGE_VERSION`   | `v1`                       | Version layer (`v1`, `v2`) of the published images the launcher pulls; the tag defaults above are built from it |
 | `OPENCODE_CONTEXT`         | `.`                        | Docker build context directory passed to the compose `build` section. Derived from `OPENCODE_DOCKERFILE`'s directory when that is a file path and this is unset |
 | `OPENCODE_DOCKERFILE`      | `Dockerfile`               | Dockerfile path (relative to the context) passed to the compose `build` section |
-| `OPENCODE_COMPOSE`         | –                          | Space-separated extra `docker compose` files, merged into the project via `-f` |
+| `OPENCODE_COMPOSE`         | –                          | Extra compose files merged into every command: a space-separated file list, or a directory whose `*.yml` / `*.yaml` files are merged in sorted order. Applied last, so these overrides win |
 | `OPENCODE_WORKSPACE`       | –                          | The current opencode workspace context; launches targeting a directory outside it prompt before using its environment |
 | `OPENCODE_CACHE`           | –                          | Toolchain cache mounts to enable: `false` (default) none, `all` every cache, or space-separated ids (`go`, `node`, `python`, `rust`); any other id is rejected before the container is composed. Also selects the base image variant (`:empty-v1`, `:duck-v1`, `:full-v1`) unless `OPENCODE_IMAGE_URL` is set |
 | `OPENCODE_CONFIG_ROOT`     | `$HOME/.config/opencode-docker` | Root holding the `template/` config seeded once per project into `projects/<project>`, see [Config, data and cache directories](#config-data-and-cache-directories) |
 | `OPENCODE_DATA_ROOT`       | `$HOME/.local/share/opencode-docker` | Root of the per-project data directories, created under it at launch |
 | `OPENCODE_CACHE_ROOT`      | `$HOME/.cache/opencode-docker` | Root of the per-project cache directories, created under it at launch |
-| `OPENCODE_CONFIG_DIR`      | – (derived from the root)  | Exact directory mounted as the container's config; when set, `OPENCODE_CONFIG_ROOT` is not used |
+| `SD_CONFIG_DIR`      | – (derived from the root)  | Exact directory mounted as the container's config; when set, `OPENCODE_CONFIG_ROOT` is not used |
 | `OPENCODE_DATA_DIR`        | – (derived from the root)  | Exact directory mounted as the container's data; when set, `OPENCODE_DATA_ROOT` is not used |
 | `OPENCODE_CACHE_DIR`       | – (derived from the root)  | Exact directory mounted as the container's cache; when set, `OPENCODE_CACHE_ROOT` is not used |
 | `OPENCODE_BACKEND_ORIGIN`  | `http://opencode:4096`, else resolved from `compose port` | Backend URL used for the TUI connection |
@@ -556,6 +556,60 @@ Outside the repl the backend server belongs to the TUI session: `opencode`
 server is left open instead — start a TUI, close it, and the backend keeps
 running for the next one. It is stopped when the repl shell itself exits, so
 the server lives as long as the repl does.
+
+## Web app
+
+The backend serves a web app on the host port published for the `opencode`
+service: a random loopback port by default, printed by `opencode:compose port
+opencode 4096`. To pin the port — or to expose it to your network — point
+`OPENCODE_COMPOSE` at your own compose override: user files are merged last,
+so they win over the launcher's.
+
+```yaml
+# docker-compose.web.yml
+services:
+  opencode:
+    ports: !override
+      - "192.168.1.100:4096:4096"
+```
+
+```shell
+OPENCODE_COMPOSE="$PWD/docker-compose.web.yml" launcher start
+```
+
+Then open `http://192.168.1.100:4096/`. `OPENCODE_COMPOSE` takes a
+space-separated list of compose files or a directory of `*.yml` / `*.yaml`
+files, resolved from the directory the launcher is run in;
+`opencode:help compose` has the details.
+
+To serve the backend on its own instead of through a TUI session, run it
+directly:
+
+```shell
+OPENCODE_COMPOSE="$PWD/docker-compose.web.yml" \
+    launcher compose --target ~/repos/gists run --service-ports opencode start-serve-backend
+```
+
+On the v2 images the backend is behind basic auth: the password is
+`OPENCODE_SERVER_PASSWORD`, which defaults to `password`. That default is
+insecure — set your own before exposing the port to your network, as the
+example above does (the opencode password can be read by the agent):
+
+```shell
+OPENCODE_SERVER_PASSWORD=... OPENCODE_COMPOSE="$PWD/docker-compose.web.yml" launcher start
+```
+
+## Alerts
+
+Notifications that bypass the terminal forwarding protocol can be enabled by
+copying the plugin from `alert-receiver/plugins/` into your TUI config, then
+building the receiver with `make build` (current machine) or `make linux-arm64`
+(remote one). Go is required to build, and a binary must be present on both the
+machine running opencode and the machine that wants the notifications. See
+`alert-receiver/README.md` for the full documentation.
+
+> Binaries are not published yet: if you would rather not build them, open an
+issue and I'll publish them.
 
 ## Start extending with custom functions
 

@@ -44,6 +44,76 @@ load 'lib/helpers'
     assert_docker_lacks "filter label=dev.snowdon.opencode.parent=$SD/ws"
 }
 
+@test "stop_by_container_id" {
+    # stop <cid>: a hex id that is not an existing directory is matched against
+    # containers directly - one `docker ps` listing, whose ids are then
+    # prefix-matched by the launcher - and the single hit is stopped; the id
+    # branch returns before any workspace-label discovery.
+    # OPENCODE_TEST_PS_IDS names the containers that listing returns; the
+    # prefix "c1" matches the container "c1".
+    OPENCODE_TEST_PS_IDS="c1" \
+        run_launcher /dev/null stop c1
+    assert_docker_contains "docker ps -q --no-trunc"
+    assert_docker_lacks "filter id="
+    assert_docker_contains "docker stop c1"
+    # an id is never scoped as a workspace path
+    assert_docker_lacks "filter label=dev.snowdon.opencode.managed=true"
+}
+
+@test "stop_multiple_container_ids" {
+    # stop <cid>...: several positional arguments are always container ids (a
+    # path is a single argument), so every prefix resolves against ONE listing
+    # - one `docker ps` total, never one per id - and all the containers they
+    # name are stopped in a single call - here c1 and c2.
+    OPENCODE_TEST_PS_IDS="c1 c2" \
+        run_launcher /dev/null stop c1 c2
+    assert_docker_count "docker ps -q --no-trunc" 1
+    assert_docker_lacks "filter id="
+    assert_docker_contains "docker stop c1 c2"
+    assert_docker_lacks "filter label=dev.snowdon.opencode.managed=true"
+}
+
+@test "stop_id_prefix_no_match" {
+    # The id is resolved against the listing the launcher already fetched, so a
+    # prefix matching none of its containers is reported and aborts the run
+    # before anything is stopped - no follow-up query to discover that.
+    OPENCODE_TEST_PS_IDS="" \
+        run_launcher /dev/null stop deadbeef
+    assert_rc 1 "$LAUNCH_RC" "stop with an id matching no container fails"
+    assert_launcher_output_contains "no container matches id: deadbeef"
+    assert_docker_lacks "docker stop"
+}
+
+@test "stop_id_prefix_ambiguous" {
+    # A prefix naming several containers is equally fatal: the count comes from
+    # the same listing, and nothing is stopped.
+    OPENCODE_TEST_PS_IDS="c1 c10" \
+        run_launcher /dev/null stop c1
+    assert_rc 1 "$LAUNCH_RC" "stop with an ambiguous id fails"
+    assert_launcher_output_contains "id prefix matches 2 containers: c1"
+    assert_docker_lacks "docker stop"
+}
+
+@test "stop_multiple_args_must_all_be_ids" {
+    # Several arguments cannot name one path, so they must all be container ids
+    # (the "multiple arguments are always a cid match" rule). A path among them
+    # is rejected rather than silently scoped to it.
+    run_launcher /dev/null stop "$SD/ws" c1
+    assert_rc 1 "$LAUNCH_RC" "stop rejects a path among several arguments"
+    assert_launcher_output_contains "not a container id"
+}
+
+@test "stop_removed_dir_scoped_by_path" {
+    # stop <path> where the directory has been REMOVED: it is not a hex id, so
+    # it resolves as a workspace path (realpath of a missing leaf under an
+    # existing parent) instead of being mistaken for a container-id match. This
+    # is the regression the is_docker_container_id guard fixes: the old
+    # `[[ -d arg ]]` test sent a removed directory down the cid branch.
+    run_launcher /dev/null stop "$SD/ws-removed"
+    assert_docker_contains "filter label=dev.snowdon.opencode.workspace=$SD/ws-removed"
+    assert_docker_lacks "filter id="
+}
+
 @test "down" {
     # down: compose down clears the project's networks/volumes, then stop is
     # called workspace-scoped to catch any remaining managed containers (TUI).
@@ -87,6 +157,79 @@ load 'lib/helpers'
     run_launcher /dev/null delete
     assert_docker_contains "$CPS"
     assert_docker_contains "docker rm -f c1"
+}
+
+@test "delete_by_container_id" {
+    # delete <cid>: a hex id that is not an existing directory is matched
+    # against containers directly - one `docker ps -a` listing, prefix-matched
+    # by the launcher - and the single hit is force-removed. Mirrors
+    # stop_by_container_id: the same is_docker_container_id guard decides
+    # id-vs-path in both commands.
+    OPENCODE_TEST_PS_IDS="c1" \
+        run_launcher /dev/null delete c1
+    assert_docker_contains "docker ps -a -q --no-trunc"
+    assert_docker_lacks "filter id="
+    assert_docker_contains "docker rm -f c1"
+    # an id is never scoped as a workspace path
+    assert_docker_lacks "filter label=dev.snowdon.opencode.managed=true"
+}
+
+@test "delete_multiple_container_ids" {
+    # delete <cid>...: several positional arguments are always container ids,
+    # so every prefix resolves against ONE listing - one `docker ps -a` total,
+    # never one per id - and every container they name is force-removed in a
+    # single call - here c1 and c2.
+    OPENCODE_TEST_PS_IDS="c1 c2" \
+        run_launcher /dev/null delete c1 c2
+    assert_docker_count "docker ps -a -q --no-trunc" 1
+    assert_docker_lacks "filter id="
+    assert_docker_contains "docker rm -f c1 c2"
+    assert_docker_lacks "filter label=dev.snowdon.opencode.managed=true"
+}
+
+@test "delete_all_by_container_id" {
+    # delete --all <cid>: the id's workspace comes from the container's label,
+    # so --all cleans that workspace's image and network - and only those, not
+    # every managed resource.
+    OPENCODE_TEST_PS_IDS="c1" \
+    OPENCODE_TEST_IMAGE_WS="img-cid" \
+    OPENCODE_TEST_NETWORK_WS="net-cid" \
+        run_launcher /dev/null delete --all c1
+    assert_docker_contains "docker ps -a -q --no-trunc"
+    assert_docker_lacks "filter id="
+    assert_docker_contains "docker rm -f c1"
+    assert_docker_contains "docker image ls -q --filter label=dev.snowdon.opencode.workspace=$SD/ws"
+    assert_docker_contains "docker image rm img-cid"
+    assert_docker_contains "docker network rm net-cid"
+}
+
+@test "delete_all_multiple_ids_across_workspaces" {
+    # delete --all with ids in DIFFERENT workspaces (a repo and its worktree):
+    # each container's workspace is collected, so --all cleans both - and a
+    # resource both name (the worktree's image, which also carries the repo as
+    # its parent) must be removed once, not twice. c2 inspects as the worktree
+    # child, giving it the second workspace.
+    OPENCODE_TEST_PS_IDS="c1 c2" \
+    OPENCODE_TEST_WORKTREE_CHILD="c2" \
+    OPENCODE_TEST_WORKTREE_CHILD_PATH="$SD/wt" \
+    OPENCODE_TEST_IMAGE_WS_MAP="$SD/ws=img-ws $SD/wt=img-wt" \
+    OPENCODE_TEST_IMAGE_PARENT_MAP="$SD/ws=img-wt" \
+    OPENCODE_TEST_NETWORK_WS_MAP="$SD/ws=net-ws $SD/wt=net-wt" \
+    OPENCODE_TEST_NETWORK_PARENT_MAP="$SD/ws=net-wt" \
+        run_launcher /dev/null delete --all c1 c2
+
+    assert_rc 0 "$LAUNCH_RC" "delete --all with multiple ids exits zero"
+    # The workspaces of both matched ids come from ONE batched inspect (one
+    # record per id), not one `docker inspect` per id.
+    assert_docker_count "docker inspect" 1
+    assert_docker_contains "docker rm -f c1 c2"
+    # The worktree's image/network is found for the repo (parent label) and for
+    # the worktree (workspace label); the order is the repo's, then the
+    # worktree's, with the shared resource de-duplicated.
+    assert_docker_contains "docker image rm img-ws img-wt"
+    assert_docker_contains "docker network rm net-ws net-wt"
+    assert_docker_lacks "docker image rm img-ws img-wt img-wt"
+    assert_docker_lacks "docker network rm net-ws net-wt net-wt"
 }
 
 @test "delete_dry_run" {

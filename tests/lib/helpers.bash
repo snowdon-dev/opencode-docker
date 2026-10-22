@@ -88,7 +88,7 @@ make_sandbox() {
     # the *_ROOT sandbox paths below (the launcher treats the _DIR form as a
     # full override), pointing the suite at a real root. Drop them so the run
     # stays inside the sandbox.
-    unset OPENCODE_CONFIG_DIR OPENCODE_DATA_DIR OPENCODE_CACHE_DIR
+    unset SD_CONFIG_DIR OPENCODE_DATA_DIR OPENCODE_CACHE_DIR
     export OPENCODE_CONFIG_ROOT="$SD/config-root"
     export OPENCODE_DATA_ROOT="$SD/data-root"
     export OPENCODE_CACHE_ROOT="$SD/cache-root"
@@ -356,6 +356,22 @@ assert_docker_contains() {
         return 0
     fi
     echo "FAIL: docker log does not contain: $needle"
+    echo "--- docker log ---"
+    printf '%s\n' "$DOCKER_LOG" | sed 's/^/    /'
+    return 1
+}
+
+# Assert that the docker log holds exactly the given number of lines
+# containing the needle - how a test pins "one query total" rather than "the
+# query happened".
+#   assert_docker_count <needle> <expected-count>
+assert_docker_count() {
+    local needle="$1" expected="$2" actual
+    actual="$(grep -Fc -- "$needle" <<<"$DOCKER_LOG" || true)"
+    if [[ "$actual" -eq "$expected" ]]; then
+        return 0
+    fi
+    echo "FAIL: expected $expected docker line(s) containing '$needle', got $actual"
     echo "--- docker log ---"
     printf '%s\n' "$DOCKER_LOG" | sed 's/^/    /'
     return 1

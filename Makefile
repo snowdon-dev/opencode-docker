@@ -4,6 +4,9 @@ REGISTRY ?= registry.lan:5000/snowdon-dev/opencode
 ARCH ?= amd64
 PLATFORMS ?= linux/amd64,linux/arm64
 RUST ?= true
+# Bump to re-resolve the latest Node.js LTS in the duck base instead of reusing
+# the cached layer, e.g. `make build NODE_LTS_REFRESH=$(date +%s)`.
+NODE_LTS_REFRESH ?= 0
 OPENCODE_VERSION ?= latest
 DEVCONTAINER_VERSION ?= latest
 BUILDER := snowdon-multiarch
@@ -25,9 +28,11 @@ BASE_BUILD_ARGS = \
 	--build-arg USER_UID=1000 \
 	--build-arg USER_GID=1000
 VERSION_BUILD_ARGS = \
-	--build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) \
 	--build-arg OPENCODE_BASE_URL=$(REGISTRY) \
 	--build-arg USERNAME=other
+# Duck-only: the Node.js LTS is resolved from nodejs.org at build time, and a
+# new refresh token busts the cached layer so a rebuild picks up the new LTS.
+DUCK_BUILD_ARGS = --build-arg NODE_LTS_REFRESH=$(NODE_LTS_REFRESH)
 
 .PHONY: run
 run:
@@ -49,10 +54,15 @@ MULTI_ARCH = docker buildx build --builder $(BUILDER) --platform $(PLATFORMS) --
 define BUILD_VERSIONS
 	@set -e; for base in $(VARIANTS); do \
 		for version in $(VERSIONS); do \
+			if [ "$(OPENCODE_VERSION)" = "latest" ]; then \
+				_opencode_version=$$(bin/resolve-opencode-version.sh $${version}); \
+			else \
+				_opencode_version="$(OPENCODE_VERSION)"; \
+			fi; \
 			tag="$$base-$$version"; \
 			tags="-t $(REGISTRY):$$tag"; \
 			if [ "$$tag" = "$(LATEST)" ]; then tags="$$tags -t $(REGISTRY):latest"; fi; \
-			$(1) $(2) $(VERSION_BUILD_ARGS) --progress=plain \
+			$(1) $(2) --build-arg OPENCODE_VERSION="$${_opencode_version}" $(VERSION_BUILD_ARGS) --progress=plain \
 				--build-arg BASE_TAG=$$base-base \
 				-f opencode/Dockerfile.$$version \
 				$$tags .; \
@@ -69,7 +79,12 @@ endef
 # line continuations would otherwise leak whitespace into the arguments.
 define BUILD_ONE_VERSION
 build-$(1)-$(2): $(strip $(3))
-	$(NATIVE) $(VERSION_BUILD_ARGS) --progress=plain \
+	if [ "$(OPENCODE_VERSION)" = "latest" ]; then \
+		_opencode_version=$$(bin/resolve-opencode-version.sh $(2)); \
+	else \
+		_opencode_version="$(OPENCODE_VERSION)"; \
+	fi; \
+	$(NATIVE) --build-arg OPENCODE_VERSION="$${_opencode_version}" $(VERSION_BUILD_ARGS) --progress=plain \
 		--build-arg BASE_TAG=$(1)-base \
 		-f opencode/Dockerfile.$(2) \
 		-t $(REGISTRY):$(1)-$(2)$(if $(strip $(4)), $(strip $(4))) .
@@ -90,7 +105,7 @@ build-base-empty:
 		-t $(REGISTRY):empty-base .
 
 build-base-duck:
-	$(NATIVE) $(BASE_BUILD_ARGS) \
+	$(NATIVE) $(BASE_BUILD_ARGS) $(DUCK_BUILD_ARGS) \
 		--build-arg OPENCODE_BASE_URL=$(REGISTRY) \
 		--progress=plain \
 		-f opencode/Dockerfile.duck \
@@ -125,7 +140,7 @@ build-arch-base-empty:
 		-t $(REGISTRY):empty-base .
 
 build-arch-base-duck:
-	$(SINGLE_ARCH) $(BASE_BUILD_ARGS) \
+	$(SINGLE_ARCH) $(BASE_BUILD_ARGS) $(DUCK_BUILD_ARGS) \
 		--build-arg OPENCODE_BASE_URL=$(REGISTRY) \
 		--progress=plain \
 		-f opencode/Dockerfile.duck \
@@ -166,7 +181,7 @@ build-multi-base-empty:
 		-t $(REGISTRY):empty-base .
 
 build-multi-base-duck:
-	$(MULTI_ARCH) $(BASE_BUILD_ARGS) \
+	$(MULTI_ARCH) $(BASE_BUILD_ARGS) $(DUCK_BUILD_ARGS) \
 		--build-arg OPENCODE_BASE_URL=$(REGISTRY) \
 		--progress=plain \
 		-f opencode/Dockerfile.duck \

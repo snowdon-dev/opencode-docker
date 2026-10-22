@@ -11,7 +11,6 @@
 #
 # v2 dropped `opencode attach`: the TUI is the default command and takes the
 # backend as a global flag (`opencode --server <url>`).
-
 use_host="$1"
 shift
 

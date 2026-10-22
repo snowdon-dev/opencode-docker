@@ -67,3 +67,41 @@ docker compose -p ws -f $SD/compose/docker-compose.yml -f $SD/compose/compose/en
     assert_override_lacks ".git:"
     unset SD_READ_ONLY
 }
+
+@test "compose_user_override" {
+    # OPENCODE_COMPOSE merges user compose files into every command, last:
+    # a later -f wins, so a user override beats the launcher's own files
+    # (port publishing, cpu limits, the read-only volume overrides).
+    # Entries are resolved against the caller's cwd - here the workspace -
+    # because the launcher only cd's into it after the args are built.
+    # run_launcher sources the dotfile in the parent shell, so unset it again
+    # to avoid leaking into later tests.
+    local dotfile="$SD/user.env"
+    echo 'services: { opencode: {} }' >"$SD/ws/rel.yml"
+    echo 'services: { opencode: {} }' >"$SD/user.yml"
+    printf 'OPENCODE_COMPOSE="rel.yml %s"\n' "$SD/user.yml" >"$dotfile"
+    run_launcher "$dotfile" compose --verbose config --services
+    assert_docker "$CPARENTPS
+$CBASE -f $SD/ws/rel.yml -f $SD/user.yml config --services"
+    assert_launcher_output_contains "Using compose override: $SD/ws/rel.yml"
+    assert_launcher_output_contains "Using compose override: $SD/user.yml"
+    unset OPENCODE_COMPOSE
+}
+
+@test "compose_user_override_dir" {
+    # A directory value merges every *.yml / *.yaml file under it, in sorted
+    # order for a deterministic merge; anything else in it is ignored.
+    local dotfile="$SD/user-dir.env"
+    mkdir -p "$SD/userdir/sub"
+    echo 'services: { opencode: {} }' >"$SD/userdir/b.yml"
+    echo 'services: { opencode: {} }' >"$SD/userdir/a.yml"
+    echo 'services: { opencode: {} }' >"$SD/userdir/sub/c.yaml"
+    echo 'not a compose file' >"$SD/userdir/notes.txt"
+    printf 'OPENCODE_COMPOSE="%s"\n' "$SD/userdir" >"$dotfile"
+    run_launcher "$dotfile" compose --verbose config --services
+    assert_docker "$CPARENTPS
+$CBASE -f $SD/userdir/a.yml -f $SD/userdir/b.yml -f $SD/userdir/sub/c.yaml config --services"
+    assert_launcher_output_contains "Using compose override: $SD/userdir/sub/c.yaml"
+    assert_docker_lacks "notes.txt"
+    unset OPENCODE_COMPOSE
+}
