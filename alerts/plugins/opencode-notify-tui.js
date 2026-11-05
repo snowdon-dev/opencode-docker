@@ -30,6 +30,7 @@ const log = (message, extra) => {
 // `question.v2.asked`; `session.execution.failed` and `permission.asked` are
 // the other two events those names were standing in for.
 const EVENTS = [
+    "session.execution.started",
     "session.execution.succeeded",
     "session.idle",
     "session.execution.failed",
@@ -56,6 +57,41 @@ export default Plugin.define({
             `/home/other/.local/bin/opencode-notify`;
 
         log("setup", context.location ?? context.data.location.default());
+
+        // Session relationships and execution state, tracked from the event
+        // stream. context.data.session.get reads the TUI cache, which is
+        // filled asynchronously after session.created (and, at startup, only
+        // for root sessions), so a child that is already finishing can be
+        // missing from it. The events carry the same facts synchronously and
+        // are used as the fallback.
+        const parentOf = new Map();
+        const running = new Set();
+        const terminal = new Set();
+
+        const sessionParent = (sessionID) => {
+            const cached = context.data.session.get(sessionID);
+            if (cached) return cached.parentID;
+            return parentOf.get(sessionID);
+        };
+
+        const isRunning = (sessionID) =>
+            running.has(sessionID) || context.data.session.status(sessionID) === "running";
+
+        // A session's turn can end while its subagents still run; each child
+        // report wakes it again, so the first success is not its final one.
+        // Only direct children count: a grandchild reports to its own parent.
+        const hasRunningChild = (sessionID) => {
+            if (!sessionID || sessionID === "unknown") return false;
+            // family() is the cache index; the running set also catches a
+            // child the cache has not synced yet.
+            for (const child of context.data.session.family(sessionID)) {
+                if (child !== sessionID && sessionParent(child) === sessionID && isRunning(child)) return true;
+            }
+            for (const child of running) {
+                if (sessionParent(child) === sessionID) return true;
+            }
+            return false;
+        };
 
         // A finished turn emits several events at once (execution.succeeded,
         // then idle, ...), so one notification per session per window. Same
@@ -104,17 +140,14 @@ export default Plugin.define({
         // Subagent (child) sessions carry a parentID; the master session does
         // not. Suppressed so only the master session's finish notifies.
         //
-        // Cache caveat: session.get reads the TUI's local cache, not the
-        // server. Subagent sessions are normally cached because the TUI
-        // receives session.created for them, but if a finish event ever
-        // arrives for a session the cache has not seen, get returns undefined
-        // and this fails open (the subagent still notifies). Failing closed
-        // instead would silence a master-session notification on a cache
-        // miss, which is worse; sync first if that tradeoff is ever wanted.
+        // The cache is preferred, but session.created already recorded the
+        // parent link in parentOf before the TUI's async sync can race a
+        // short-lived child's finish. Unknown sessions still fail open
+        // (notify), since silencing a master session is worse.
         const isSubagent = (sessionID) => {
             if (!sessionID || sessionID === "unknown") return false;
             try {
-                return Boolean(context.data.session.get(sessionID)?.parentID);
+                return Boolean(sessionParent(sessionID));
             } catch (error) {
                 log("Could not load session for subagent check", error instanceof Error ? error.message : error);
                 return false;
@@ -262,12 +295,40 @@ export default Plugin.define({
                     
                     log("event", { type, sessionID });
 
-                    // Subagent finishes never notify: only the master
-                    // session does. Questions and permission prompts always
-                    // do, whoever asked.
-                    if (FINISH_EVENTS.has(type) && isSubagent(sessionID)) {
-                        log("skipping subagent session", { type, sessionID });
+                    if (type === "session.execution.started") {
+                        running.add(sessionID);
+                        terminal.delete(sessionID);
                         return;
+                    }
+
+                    if (FINISH_EVENTS.has(type)) {
+                        running.delete(sessionID);
+
+                        // One notification per execution: a turn emits more
+                        // than one terminal event (succeeded, then idle, ...).
+                        if (terminal.has(sessionID)) {
+                            log("skipping repeated finish", { type, sessionID });
+                            return;
+                        }
+
+                        // Subagent finishes never notify: only the master
+                        // session does. Questions and permission prompts
+                        // always do, whoever asked.
+                        if (isSubagent(sessionID)) {
+                            terminal.add(sessionID);
+                            log("skipping subagent session", { type, sessionID });
+                            return;
+                        }
+
+                        // A running child wakes this session again, so this
+                        // success is not its final one. Do not mark it
+                        // terminal: the wake's own success must notify.
+                        if (hasRunningChild(sessionID)) {
+                            log("skipping parent with running child", { type, sessionID });
+                            return;
+                        }
+
+                        terminal.add(sessionID);
                     }
 
                     // notify when not viewing the session
@@ -276,6 +337,28 @@ export default Plugin.define({
                 }),
             );
         }
+
+        // session.created carries parentID, so the parent link is known
+        // before the TUI's asynchronous session sync completes.
+        stops.push(
+            context.data.on("session.created", (event) => {
+                const sessionID = event?.data?.sessionID;
+                if (!sessionID) return;
+                const parentID = event?.data?.parentID;
+                if (parentID) parentOf.set(sessionID, parentID);
+                else parentOf.delete(sessionID);
+            }),
+        );
+
+        stops.push(
+            context.data.on("session.deleted", (event) => {
+                const sessionID = event?.data?.sessionID;
+                if (!sessionID) return;
+                parentOf.delete(sessionID);
+                running.delete(sessionID);
+                terminal.delete(sessionID);
+            }),
+        );
 
         // Switching tabs while the terminal stays focused fires no focus
         // event, so also close on the event OpenCode sends when a session

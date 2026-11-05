@@ -1,0 +1,6 @@
+/dist
+/bin
+/notify-rs/bin
+/notify-rs/target
+/notify-rs/dist
+/target

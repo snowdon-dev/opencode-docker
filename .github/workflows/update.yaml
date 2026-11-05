@@ -180,3 +180,38 @@ jobs:
                   gh workflow run build-push.yaml --ref "${{ steps.tag.outputs.tag }}" \
                       -f v1_version="${{ steps.update.outputs.v1_version }}" \
                       -f v2_version="${{ steps.update.outputs.v2_version }}"
+
+            # The detected versions are published as a release as well: the
+            # Actions logs that hold them need a login to read, while releases
+            # are public, so this is what a visitor can actually see. A line
+            # with no detected update keeps its previous version, shown as
+            # "unchanged" rather than a version this run did not resolve.
+            - name: Create release
+              if: steps.update.outputs.updated == 'true'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ steps.tag.outputs.tag }}
+                  V1_VERSION: ${{ steps.update.outputs.v1_version }}
+                  V2_VERSION: ${{ steps.update.outputs.v2_version }}
+              run: |
+                  notes="opencode versions in this image set:"
+                  for line in $OPENCODE_LINES; do
+                      case "$line" in
+                      v1) version="$V1_VERSION" ;;
+                      v2) version="$V2_VERSION" ;;
+                      *) version="" ;;
+                      esac
+                      if [ -n "$version" ]; then
+                          notes="$notes"$'\n'"- \`$line\`: opencode $version"
+                      else
+                          notes="$notes"$'\n'"- \`$line\`: unchanged"
+                      fi
+                  done
+
+                  # A re-run of an already released tag updates the notes
+                  # instead of failing on the existing release.
+                  if gh release view "$TAG" >/dev/null 2>&1; then
+                      gh release edit "$TAG" --notes "$notes"
+                  else
+                      gh release create "$TAG" --title "$TAG" --notes "$notes"
+                  fi

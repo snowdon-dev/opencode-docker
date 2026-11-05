@@ -24,8 +24,10 @@ is available in the container at `/workspace/project`, and toolchain caches
 Every feature is security-first, and convenience features are opt-in. Built
 for arm devices like the [Raspberry Pi](https://www.raspberrypi.com/) but
 compatible with x86 and others — please report any issues you find. The
-opencode version is updated weekly, best-effort; file an issue if yours is out
-of date. See [Build](#build).
+opencode version is updated daily, best-effort; file an issue if yours is out
+of date. The [latest release](https://github.com/snowdon-dev/opencode-docker/releases/latest)
+lists the opencode versions in the newest images, and the [latest image build](https://github.com/snowdon-dev/opencode-docker/actions/workflows/build-push.yaml)
+runs on GitHub Actions. See [Build](#build) to build a local copy.
 
 ## Commands
 
@@ -602,11 +604,19 @@ OPENCODE_SERVER_PASSWORD=... OPENCODE_COMPOSE="$PWD/docker-compose.web.yml" laun
 ## Alerts
 
 Notifications that bypass the terminal forwarding protocol can be enabled by
-copying the plugin from `alert-receiver/plugins/` into your TUI config, then
-building the receiver with `make build` (current machine) or `make linux-arm64`
-(remote one). Go is required to build, and a binary must be present on both the
-machine running opencode and the machine that wants the notifications. See
-`alert-receiver/README.md` for the full documentation.
+copying the plugin from `alerts/plugins/` into your TUI config, then building
+the receiver from `alerts/notify-rs/` with `make build` (current machine) or
+`make linux-arm64` (remote one). Rust is required to build the Rust receiver
+(Go for the Go one in `alerts/notify-go`), and a binary must be present on both
+the machine running opencode and the machine that wants the notifications. See
+`alerts/notify-rs/README.md` for the Rust receiver documentation.
+
+Two implementations are kept in the tree: Go in `alerts/notify-go` and Rust in
+`alerts/notify-rs`. I have not settled on one. My first thought was Go because
+its supply chain is safer, but I now prefer Rust: its footprint is small and
+this application has no need for a garbage collector. I use the Rust version.
+The features of the two apps may drift, so set up and check the one you want
+yourself.
 
 > Binaries are not published yet: if you would rather not build them, open an
 issue and I'll publish them.

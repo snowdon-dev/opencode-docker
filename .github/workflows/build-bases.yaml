@@ -2,9 +2,9 @@ name: build & push bases (Docker Hub)
 
 on:
     schedule:
-        # 8 hours before the weekly update workflow (Saturday 20:11 UTC vs
-        # Sunday 04:11 UTC), so the bases are fresh before any version-layer
-        # build is dispatched on top of them.
+        # 8 hours before the daily update workflow (Saturday 20:11 UTC vs
+        # 04:11 UTC), so the bases are fresh before any version-layer build is
+        # dispatched on top of them.
         - cron: "11 20 * * 6"
     workflow_dispatch:
         inputs:

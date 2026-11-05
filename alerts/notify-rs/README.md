@@ -1,5 +1,8 @@
 # OpenCode remote notifications
 
+- [ ] Enable some command that finds the last notification and what tmux pane
+  it came from. Then it could be used in tmux to goto last message
+
 This project delivers notifications from a remote Debian machine to a local
 Debian desktop over one persistent, outbound SSH connection.
 
@@ -11,7 +14,7 @@ remote queue manager deletes the corresponding file after receiving the ACK.
 ## Requirements
 
 **Both machines**
-- Go, to build the program.
+- Rust (`cargo`), to build the program.
 - SSH access from the local machine to the remote machine.
 
 **Local Debian desktop**
@@ -37,14 +40,15 @@ notifications.
 ## Layout
 
 ```text
-alert-receiver/
+alerts/
 ├── plugins/                      OpenCode plugins (JavaScript)
 │   ├── opencode-notify.js        Server part: enqueues from session events
 │   └── opencode-notify-tui.js    TUI part: same events plus terminal focus,
 │                                 and it closes notifications on refocus
-├── notify/                       Go package: all four commands
-├── Makefile
-└── README.md
+├── notify-go/                    Go package: all four commands
+└── notify-rs/                    Rust package: all four commands (same flags,
+    ├── Makefile                  same queue and stream format)
+    └── README.md
 ```
 
 If your OpenCode configuration loads these plugins by path, update it to the
@@ -324,6 +328,15 @@ systemctl --user disable --now opencode-notify.service
 make test
 ```
 
+The unit tests live next to the code in this directory; run them with
+`make test` (plus `make clippy` and `make fmt-check`).
+
+Cross-building: `make build-all` produces statically linked Linux binaries
+for amd64 and arm64 into `dist/` — they run on both musl and glibc systems.
+glibc-linked builds are also available (`build-gnu-linux-{amd64,arm64}`) and
+need a matching glibc toolchain for the target architecture; the static
+builds do not.
+
 The tests never run `notify-send`, `busctl`, `paplay` or `ssh`. Everything
 that would execute a program goes through a small interface, and the tests
 record the commands built against it and assert their exact shape: the
@@ -338,13 +351,14 @@ against temporary directories and byte buffers.
 | Target | Run it on | Purpose |
 |---|---|---|
 | `make build` | Either machine | Build for the current machine |
-| `make build-all` | Either machine | Build Linux amd64 and arm64 |
-| `make linux-amd64` | Either machine | Build Linux amd64 |
-| `make linux-arm64` | Either machine | Build Linux arm64 |
+| `make build-all` | Either machine | Build static Linux amd64 and arm64 |
+| `make linux-amd64` | Either machine | Static Linux amd64 build |
+| `make linux-arm64` | Either machine | Static Linux arm64 build |
 | `make install` | Either machine | Install native build |
-| `make test` | Either machine | Run the Go test suite |
-| `make vet` | Either machine | Run `go vet` on the Go package |
-| `make fmt-check` | Either machine | Fail when `gofmt` would reformat Go files |
+| `make test` | Either machine | Run the unit tests |
+| `make clippy` | Either machine | Lint with clippy |
+| `make fmt-check` | Either machine | Fail when `rustfmt` would reformat sources |
+| `make build-gnu-linux-{amd64,arm64}` | Matching toolchain | glibc-linked binaries |
 | `make enqueue TITLE="..." MESSAGE="..."` | Remote | Add an event to the queue |
 | `make consume HOST=my-remote` | Local | Start the SSH consumer (`REMOTE_BIN`, `QUEUE`, `PLAYER`, `SOUND` variables, see above) |
 | `make clean` | Either machine | Remove generated binaries |
