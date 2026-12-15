@@ -20,7 +20,7 @@ ARG USER_GID=1000
 # Debian bookworm ships Go 1.19, which is too old for the Go tools we install
 # (gopls, dlv, swag, golangci-lint all need Go 1.23+ for iter/slog/maps/etc.).
 # Install a recent Go from the official binary distribution instead.
-ARG GO_VERSION=1.27.0
+ARG GO_VERSION=1.26.5
 
 RUN case "${TARGETARCH:-$(uname -m)}" in \
         amd64|x86_64) GO_ARCH="amd64" ;; \
@@ -58,7 +58,7 @@ USER ${USERNAME}
 RUN go install golang.org/x/tools/gopls@v0.21.1 \
     && go install github.com/go-delve/delve/cmd/dlv@v1.27.1 \
     && go install github.com/swaggo/swag/cmd/swag@v1.16.4 \
-    && go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4 \
+    && go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 \
     && go clean -cache -modcache \
     && chown -R ${USER_UID}:${USER_GID} \
         "/home/${USERNAME}/go" \
